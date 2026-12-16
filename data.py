@@ -7,7 +7,7 @@ MAPS_DATA = {
             "insta_window": {
                 "title": "⚡️ Инста-смок в Окно (Spawn)",
                 "desc": "Встань в угол на Т-спавне (зависит от позиции спавна 1-5), наведись на антенну и брось с Jumpthrow + W.",
-                "photo": PLACEHOLDER_IMG
+                "photo": https://specialgamesclub.ru/wp-content/uploads/2026/01/CS2-Smokes-Mirage-Screenshot-9.jpg
             },
             "window_default": {
                 "title": "💨 Дефолтный смок в Окно (Мусорка)",
