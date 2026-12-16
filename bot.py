@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 from aiogram import Bot, Dispatcher, F, types
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import CommandStart
@@ -8,7 +9,7 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, FSInputFil
 from data import MAPS_DATA
 
 # Вставьте сюда ваш обновлённый токен от @BotFather:
-BOT_TOKEN = "9245403896:AAHKEEWbx4iPYW04UdV_ZI118U2BMTOFhCs"
+BOT_TOKEN = os.getenv("BOT_TOKEN")
 
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
