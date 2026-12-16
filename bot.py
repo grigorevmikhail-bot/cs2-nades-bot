@@ -1,19 +1,60 @@
 import asyncio
+import json
 import logging
 import os
+import pprint
 from aiogram import Bot, Dispatcher, F, types
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.filters import CommandStart
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile
+from aiogram.filters import Command, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile, BufferedInputFile
 
-from data import MAPS_DATA
+from data import MAPS_DATA, PLACEHOLDER_IMG
 
-# Вставьте сюда ваш обновлённый токен от @BotFather:
+# 1. Токен берётся из настроек Bothost
 BOT_TOKEN = os.getenv("BOT_TOKEN")
+
+# 2. ВПИШИТЕ СЮДА ВАШ ЧИСЛОВОЙ TELEGRAM ID (узнать можно в @userinfobot):
+ADMIN_ID = 1615438473
+
+PHOTOS_DB_FILE = "custom_photos.json"
 
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
+
+
+class EditPhotoState(StatesGroup):
+    waiting_for_photo = State()
+
+
+def load_custom_photos():
+    if os.path.exists(PHOTOS_DB_FILE):
+        try:
+            with open(PHOTOS_DB_FILE, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            for map_key, nades in saved.items():
+                if map_key in MAPS_DATA:
+                    for nade_key, photo_id in nades.items():
+                        if nade_key in MAPS_DATA[map_key]["nades"]:
+                            MAPS_DATA[map_key]["nades"][nade_key]["photo"] = photo_id
+        except Exception as e:
+            logging.error(f"Ошибка загрузки фото: {e}")
+
+
+def save_custom_photo(map_key: str, nade_key: str, photo_id: str):
+    MAPS_DATA[map_key]["nades"][nade_key]["photo"] = photo_id
+    saved = {}
+    if os.path.exists(PHOTOS_DB_FILE):
+        try:
+            with open(PHOTOS_DB_FILE, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+        except Exception:
+            saved = {}
+    saved.setdefault(map_key, {})[nade_key] = photo_id
+    with open(PHOTOS_DB_FILE, "w", encoding="utf-8") as f:
+        json.dump(saved, f, ensure_ascii=False, indent=2)
 
 
 def get_maps_keyboard() -> InlineKeyboardMarkup:
@@ -47,9 +88,15 @@ def get_nades_keyboard(map_key: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def get_nade_back_keyboard(map_key: str) -> InlineKeyboardMarkup:
+def get_nade_back_keyboard(map_key: str, nade_key: str, is_admin: bool = False) -> InlineKeyboardMarkup:
     map_name = MAPS_DATA.get(map_key, {}).get("name", "Карта")
-    return InlineKeyboardMarkup(inline_keyboard=[
+    keyboard = []
+    if is_admin:
+        keyboard.append([InlineKeyboardButton(
+            text="🖼 Заменить фото (Админ)",
+            callback_data=f"edit_photo:{map_key}:{nade_key}"
+        )])
+    keyboard.extend([
         [InlineKeyboardButton(
             text=f"⬅️ К списку раскидок ({map_name})",
             callback_data=f"map:{map_key}"
@@ -59,6 +106,7 @@ def get_nade_back_keyboard(map_key: str) -> InlineKeyboardMarkup:
             callback_data="back_to_maps"
         )]
     ])
+    return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
 async def safe_delete(message: types.Message):
@@ -68,20 +116,9 @@ async def safe_delete(message: types.Message):
         pass
 
 
-# --- Скрытый помощник для получения file_id ---
-@dp.message(F.photo)
-async def get_photo_file_id(message: types.Message):
-    file_id = message.photo[-1].file_id
-    await message.answer(
-        f"✅ <b>Готово! Вот file_id этого скриншота:</b>\n\n"
-        f"<code>\"{file_id}\"</code>\n\n"
-        f"<i>Нажми на код выше, чтобы скопировать, и вставь в data.py в поле \"photo\".</i>",
-        parse_mode="HTML"
-    )
-
-
 @dp.message(CommandStart())
-async def cmd_start(message: types.Message):
+async def cmd_start(message: types.Message, state: FSMContext):
+    await state.clear()
     await message.answer(
         "🎯 <b>База раскидок CS2</b>\n\n"
         "Выбери карту, чтобы посмотреть актуальные смоки, молики, флешки и инста-раскидки со спавна:",
@@ -91,7 +128,8 @@ async def cmd_start(message: types.Message):
 
 
 @dp.callback_query(F.data == "back_to_maps")
-async def back_to_maps(callback: types.CallbackQuery):
+async def back_to_maps(callback: types.CallbackQuery, state: FSMContext):
+    await state.clear()
     text = (
         "🎯 <b>База раскидок CS2</b>\n\n"
         "Выбери карту из списка ниже:"
@@ -105,7 +143,8 @@ async def back_to_maps(callback: types.CallbackQuery):
 
 
 @dp.callback_query(F.data.startswith("map:"))
-async def show_map_nades(callback: types.CallbackQuery):
+async def show_map_nades(callback: types.CallbackQuery, state: FSMContext):
+    await state.clear()
     map_key = callback.data.split(":")[1]
     map_info = MAPS_DATA.get(map_key)
 
@@ -124,7 +163,8 @@ async def show_map_nades(callback: types.CallbackQuery):
 
 
 @dp.callback_query(F.data.startswith("nade:"))
-async def show_nade_details(callback: types.CallbackQuery):
+async def show_nade_details(callback: types.CallbackQuery, state: FSMContext):
+    await state.clear()
     parts = callback.data.split(":")
     if len(parts) < 3:
         await callback.answer("Некорректные данные!", show_alert=True)
@@ -153,17 +193,93 @@ async def show_nade_details(callback: types.CallbackQuery):
         if not photo_source.startswith(("http://", "https://")):
             photo_source = FSInputFile(photo_source)
 
+    is_admin = (callback.from_user.id == ADMIN_ID)
     await safe_delete(callback.message)
-    await callback.message.answer_photo(
-        photo=photo_source,
-        caption=caption,
-        reply_markup=get_nade_back_keyboard(map_key),
+    try:
+        await callback.message.answer_photo(
+            photo=photo_source,
+            caption=caption,
+            reply_markup=get_nade_back_keyboard(map_key, nade_key, is_admin=is_admin),
+            parse_mode="HTML"
+        )
+    except TelegramBadRequest:
+        await callback.message.answer_photo(
+            photo=PLACEHOLDER_IMG,
+            caption=caption + "\n\n⚠️ <i>(Ошибка загрузки старого фото, замените его через кнопку ниже)</i>",
+            reply_markup=get_nade_back_keyboard(map_key, nade_key, is_admin=is_admin),
+            parse_mode="HTML"
+        )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("edit_photo:"))
+async def start_edit_photo(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Нет прав!", show_alert=True)
+        return
+
+    _, map_key, nade_key = callback.data.split(":")
+    nade_title = MAPS_DATA[map_key]["nades"][nade_key]["title"]
+
+    await state.set_state(EditPhotoState.waiting_for_photo)
+    await state.update_data(map_key=map_key, nade_key=nade_key)
+
+    cancel_kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="❌ Отмена", callback_data=f"nade:{map_key}:{nade_key}")]
+    ])
+    await callback.message.answer(
+        f"📤 Отправь мне новый скриншот для раскидки:\n<b>{nade_title}</b>",
+        reply_markup=cancel_kb,
         parse_mode="HTML"
     )
     await callback.answer()
 
 
+@dp.message(EditPhotoState.waiting_for_photo, F.photo)
+async def receive_new_photo(message: types.Message, state: FSMContext):
+    if message.from_user.id != ADMIN_ID:
+        return
+
+    data = await state.get_data()
+    map_key = data["map_key"]
+    nade_key = data["nade_key"]
+    file_id = message.photo[-1].file_id
+
+    save_custom_photo(map_key, nade_key, file_id)
+    await state.clear()
+
+    back_kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="👀 Посмотреть обновлённую карточку", callback_data=f"nade:{map_key}:{nade_key}")],
+        [InlineKeyboardButton(text="⬅️ К списку гранат карты", callback_data=f"map:{map_key}")]
+    ])
+    await message.answer(
+        "✅ <b>Фото успешно обновлено!</b>\n"
+        "Оно уже доступно всем пользователям. Когда закончишь добавлять скриншоты, отправь команду /export, чтобы скачать готовый файл data.py.",
+        reply_markup=back_kb,
+        parse_mode="HTML"
+    )
+
+
+@dp.message(Command("export"))
+async def export_data_py(message: types.Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+
+    formatted_dict = pprint.pformat(MAPS_DATA, indent=4, width=120, sort_dicts=False)
+    file_content = (
+        f'PLACEHOLDER_IMG = "{PLACEHOLDER_IMG}"\n\n'
+        f'MAPS_DATA = {formatted_dict}\n'
+    )
+    doc = BufferedInputFile(file_content.encode("utf-8"), filename="data.py")
+    await message.answer_document(
+        document=doc,
+        caption="📦 <b>Вот твой обновлённый файл data.py!</b>\nЗамени им старый файл на GitHub, чтобы сохранить все загруженные фото навсегда.",
+        parse_mode="HTML"
+    )
+
+
 async def main():
+    load_custom_photos()
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
 
